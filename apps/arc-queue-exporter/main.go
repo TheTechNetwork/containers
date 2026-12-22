@@ -37,19 +37,25 @@ type Config struct {
 	Targets        []Target `json:"targets"`
 }
 
-// Target is one installation of the App: an org, or one repo of it, and the
-// runs-on labels of our scale sets there.
+// Target is one installation of the App: an org, or one repo of it, and our
+// scale sets there.
 type Target struct {
-	Owner          string   `json:"owner"`
-	Repo           string   `json:"repo,omitempty"`
-	InstallationID int64    `json:"installation_id"`
-	Labels         []string `json:"labels"`
+	Owner          string     `json:"owner"`
+	Repo           string     `json:"repo,omitempty"`
+	InstallationID int64      `json:"installation_id"`
+	ScaleSets      []ScaleSet `json:"scale_sets"`
+}
+
+// ScaleSet is one runner scale set and the runs-on labels that reach it.
+type ScaleSet struct {
+	Name   string   `json:"name"`
+	Labels []string `json:"labels"`
 }
 
 type job struct {
-	Owner, Repo, Workflow, Name, Label, URL, Status string
-	RunID, JobID                                    int64
-	Created                                         time.Time
+	Owner, Repo, Workflow, Name, ScaleSet, URL, Status string
+	RunID, JobID                                       int64
+	Created                                            time.Time
 }
 
 type cached struct {
@@ -335,14 +341,14 @@ func (e *exporter) waiting(t Target, name string) ([]job, error) {
 			if j.Status != "queued" && j.Status != "pending" {
 				continue
 			}
-			label := ""
-			for _, l := range j.Labels {
-				if slices.Contains(t.Labels, l) {
-					label = l
+			scaleSet := ""
+			for _, s := range t.ScaleSets {
+				if slices.ContainsFunc(j.Labels, func(l string) bool { return slices.Contains(s.Labels, l) }) {
+					scaleSet = s.Name
 					break
 				}
 			}
-			if label == "" {
+			if scaleSet == "" {
 				continue
 			}
 			wf := j.Workflow
@@ -350,7 +356,7 @@ func (e *exporter) waiting(t Target, name string) ([]job, error) {
 				wf = r.Name
 			}
 			jobs = append(jobs, job{
-				Owner: t.Owner, Repo: name, Workflow: wf, Name: j.Name, Label: label,
+				Owner: t.Owner, Repo: name, Workflow: wf, Name: j.Name, ScaleSet: scaleSet,
 				URL: j.HTMLURL, Status: j.Status, RunID: j.RunID, JobID: j.ID, Created: j.CreatedAt,
 			})
 		}
@@ -398,50 +404,55 @@ func (e *exporter) metrics(w http.ResponseWriter, _ *http.Request) {
 	defer e.mu.Unlock()
 	now := time.Now()
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	// Jobs are sorted oldest first, so a job's place in its scale set's line
+	// is one more than the jobs before it there.
+	position := make([]int, len(e.jobs))
+	count := map[string]int{}
+	for i, j := range e.jobs {
+		count[j.ScaleSet]++
+		position[i] = count[j.ScaleSet]
+	}
+	series := func(j job) string {
+		return fmt.Sprintf("owner=\"%s\",repository=\"%s\",workflow=\"%s\",job=\"%s\",scale_set=\"%s\",status=\"%s\",run_id=\"%d\",job_id=\"%d\",url=\"%s\"",
+			esc(j.Owner), esc(j.Owner+"/"+j.Repo), esc(j.Workflow), esc(j.Name), esc(j.ScaleSet), esc(j.Status), j.RunID, j.JobID, esc(j.URL))
+	}
 	fmt.Fprintln(w, "# HELP arc_queue_job_wait_seconds Seconds a job has waited for one of our runners; one series per waiting job.")
 	fmt.Fprintln(w, "# TYPE arc_queue_job_wait_seconds gauge")
-	count := map[string]int{}
 	for _, j := range e.jobs {
-		count[j.Label]++
-		fmt.Fprintf(w, "arc_queue_job_wait_seconds{owner=\"%s\",repository=\"%s\",workflow=\"%s\",job=\"%s\",label=\"%s\",status=\"%s\",run_id=\"%d\",job_id=\"%d\",url=\"%s\"} %.0f\n",
-			esc(j.Owner), esc(j.Owner+"/"+j.Repo), esc(j.Workflow), esc(j.Name), esc(j.Label), esc(j.Status), j.RunID, j.JobID, esc(j.URL), now.Sub(j.Created).Seconds())
+		fmt.Fprintf(w, "arc_queue_job_wait_seconds{%s} %.0f\n", series(j), now.Sub(j.Created).Seconds())
 	}
-	fmt.Fprintln(w, "# HELP arc_queue_jobs Jobs waiting for each runs-on label.")
-	fmt.Fprintln(w, "# TYPE arc_queue_jobs gauge")
-	labels := map[string]bool{}
+	fmt.Fprintln(w, "# HELP arc_queue_job_position A waiting job's place in its scale set's queue, 1 being next.")
+	fmt.Fprintln(w, "# TYPE arc_queue_job_position gauge")
+	for i, j := range e.jobs {
+		fmt.Fprintf(w, "arc_queue_job_position{%s} %d\n", series(j), position[i])
+	}
+	var sets, owners []string
 	for _, t := range e.cfg.Targets {
-		for _, l := range t.Labels {
-			labels[l] = true
+		owners = append(owners, t.Owner)
+		for _, s := range t.ScaleSets {
+			sets = append(sets, s.Name)
 		}
 	}
-	keys := make([]string, 0, len(labels))
-	for l := range labels {
-		keys = append(keys, l)
-	}
-	sort.Strings(keys)
-	for _, l := range keys {
-		fmt.Fprintf(w, "arc_queue_jobs{label=\"%s\"} %d\n", esc(l), count[l])
+	slices.Sort(sets)
+	sets = slices.Compact(sets)
+	slices.Sort(owners)
+	owners = slices.Compact(owners)
+	fmt.Fprintln(w, "# HELP arc_queue_jobs Jobs waiting for each scale set.")
+	fmt.Fprintln(w, "# TYPE arc_queue_jobs gauge")
+	for _, s := range sets {
+		fmt.Fprintf(w, "arc_queue_jobs{scale_set=\"%s\"} %d\n", esc(s), count[s])
 	}
 	fmt.Fprintln(w, "# HELP arc_queue_last_poll_timestamp_seconds When the last poll of GitHub finished.")
 	fmt.Fprintln(w, "# TYPE arc_queue_last_poll_timestamp_seconds gauge")
 	fmt.Fprintf(w, "arc_queue_last_poll_timestamp_seconds %d\n", e.lastPoll.Unix())
-	owners := map[string]bool{}
-	for _, t := range e.cfg.Targets {
-		owners[t.Owner] = true
-	}
-	names := make([]string, 0, len(owners))
-	for o := range owners {
-		names = append(names, o)
-	}
-	sort.Strings(names)
 	fmt.Fprintln(w, "# HELP arc_queue_poll_errors_total GitHub API errors while polling, by owner.")
 	fmt.Fprintln(w, "# TYPE arc_queue_poll_errors_total counter")
-	for _, o := range names {
+	for _, o := range owners {
 		fmt.Fprintf(w, "arc_queue_poll_errors_total{owner=\"%s\"} %d\n", esc(o), e.errors[o])
 	}
 	fmt.Fprintln(w, "# HELP arc_queue_rate_limit_remaining GitHub API requests left in the current hour, by owner.")
 	fmt.Fprintln(w, "# TYPE arc_queue_rate_limit_remaining gauge")
-	for _, o := range names {
+	for _, o := range owners {
 		if r, ok := e.rate[o]; ok {
 			fmt.Fprintf(w, "arc_queue_rate_limit_remaining{owner=\"%s\"} %d\n", esc(o), r)
 		}
