@@ -58,6 +58,9 @@ type job struct {
 	Created                                            time.Time
 }
 
+// Repos checked at once in a poll.
+const parallel = 16
+
 type cached struct {
 	etag string
 	body []byte
@@ -364,8 +367,15 @@ func (e *exporter) waiting(t Target, name string) ([]job, error) {
 	return jobs, nil
 }
 
+// poll lists every repo's waiting jobs, PARALLEL repos at a time: one after
+// another, a poll of a few hundred repos takes minutes.
 func (e *exporter) poll() {
-	var all []job
+	began := time.Now()
+	type work struct {
+		t    Target
+		repo string
+	}
+	var queue []work
 	errs := map[string]int64{}
 	for _, t := range e.cfg.Targets {
 		names, err := e.repos(t)
@@ -375,15 +385,33 @@ func (e *exporter) poll() {
 			continue
 		}
 		for _, n := range names {
-			jobs, err := e.waiting(t, n)
-			if err != nil {
-				slog.Warn("list jobs", "owner", t.Owner, "repo", n, "err", err)
-				errs[t.Owner]++
-				continue
-			}
-			all = append(all, jobs...)
+			queue = append(queue, work{t, n})
 		}
 	}
+	var (
+		mu  sync.Mutex
+		all []job
+		wg  sync.WaitGroup
+	)
+	sem := make(chan struct{}, parallel)
+	for _, w := range queue {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(w work) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			jobs, err := e.waiting(w.t, w.repo)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				slog.Warn("list jobs", "owner", w.t.Owner, "repo", w.repo, "err", err)
+				errs[w.t.Owner]++
+				return
+			}
+			all = append(all, jobs...)
+		}(w)
+	}
+	wg.Wait()
 	sort.Slice(all, func(i, j int) bool { return all[i].Created.Before(all[j].Created) })
 	e.mu.Lock()
 	e.jobs = all
@@ -392,7 +420,7 @@ func (e *exporter) poll() {
 		e.errors[k] += v
 	}
 	e.mu.Unlock()
-	slog.Info("polled", "waiting", len(all))
+	slog.Info("polled", "repos", len(queue), "waiting", len(all), "took", time.Since(began).Round(time.Millisecond).String())
 }
 
 func esc(s string) string {
