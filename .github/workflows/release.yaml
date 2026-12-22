@@ -3,8 +3,8 @@
 name: "Release"
 
 # Builds every image under apps/ that changed and pushes it to
-# ghcr.io/thetechnetwork/<app>, tagged with the version in its FROM line and
-# that version plus the commit. Only main and manual runs build: this repo is
+# ghcr.io/thetechnetwork/<app>, tagged with its version (apps/<app>/VERSION, or
+# else the version in its FROM line) and that version plus the commit. Only main and manual runs build: this repo is
 # public and the job runs on our self-hosted runners, so pull requests (which
 # could come from forks) never start it.
 on:
@@ -66,7 +66,11 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for app in $APPS; do
             image="ghcr.io/thetechnetwork/$app"
-            version=$(sed -n 's#^FROM [^:]*:\([0-9][0-9.]*\)@.*#\1#p' "apps/$app/Dockerfile" | tail -1)
+            if [ -f "apps/$app/VERSION" ]; then
+              version=$(tr -d '[:space:]' < "apps/$app/VERSION")
+            else
+              version=$(sed -n 's#^FROM [^:]*:\([0-9][0-9.]*\)@.*#\1#p' "apps/$app/Dockerfile" | tail -1)
+            fi
             test -n "$version"
             docker build \
               --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
