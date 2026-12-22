@@ -10,9 +10,12 @@ ARG NODE_VERSION=26.15.1
 
 USER root
 
+# build-essential and python3: native npm modules (better-sqlite3 and the
+# like) compile at install, as on GitHub's hosted Ubuntu runners.
 RUN set -eux; \
     apt-get -qq update; \
-    apt-get -qq install -y --no-install-recommends shellcheck xz-utils; \
+    apt-get -qq install -y --no-install-recommends \
+        build-essential pkg-config python3 shellcheck xz-utils; \
     rm -rf /var/lib/apt/lists/*
 
 RUN set -eux; \
@@ -31,4 +34,5 @@ RUN chmod 755 /home/runner \
 
 USER runner
 
-RUN node --version && npm --version && gh --version && shellcheck --version
+RUN node --version && npm --version && gh --version && shellcheck --version \
+    && make --version && g++ --version && python3 --version
