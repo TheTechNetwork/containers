@@ -32,7 +32,7 @@ import (
 
 // Config is the JSON file named by CONFIG_FILE.
 type Config struct {
-	AppID          int64    `json:"app_id"`
+	AppID          string   `json:"app_id"` // numeric ID or client ID
 	PrivateKeyFile string   `json:"private_key_file"`
 	Targets        []Target `json:"targets"`
 }
@@ -167,7 +167,7 @@ func (e *exporter) jwt() (string, error) {
 	claims, _ := json.Marshal(map[string]any{
 		"iat": now.Add(-60 * time.Second).Unix(),
 		"exp": now.Add(9 * time.Minute).Unix(),
-		"iss": strconv.FormatInt(e.cfg.AppID, 10),
+		"iss": e.cfg.AppID,
 	})
 	signing := header + "." + enc.EncodeToString(claims)
 	sum := sha256.Sum256([]byte(signing))
@@ -413,7 +413,7 @@ func (e *exporter) metrics(w http.ResponseWriter, _ *http.Request) {
 		position[i] = count[j.ScaleSet]
 	}
 	series := func(j job) string {
-		return fmt.Sprintf("owner=\"%s\",repository=\"%s\",workflow=\"%s\",job=\"%s\",scale_set=\"%s\",status=\"%s\",run_id=\"%d\",job_id=\"%d\",url=\"%s\"",
+		return fmt.Sprintf("owner=\"%s\",repository=\"%s\",workflow=\"%s\",job_name=\"%s\",scale_set=\"%s\",status=\"%s\",run_id=\"%d\",job_id=\"%d\",url=\"%s\"",
 			esc(j.Owner), esc(j.Owner+"/"+j.Repo), esc(j.Workflow), esc(j.Name), esc(j.ScaleSet), esc(j.Status), j.RunID, j.JobID, esc(j.URL))
 	}
 	fmt.Fprintln(w, "# HELP arc_queue_job_wait_seconds Seconds a job has waited for one of our runners; one series per waiting job.")
