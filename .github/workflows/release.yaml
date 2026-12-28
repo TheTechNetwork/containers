@@ -4,9 +4,9 @@ name: "Release"
 
 # Builds every image under apps/ that changed and pushes it to
 # ghcr.io/thetechnetwork/<app>, tagged with its version (apps/<app>/VERSION, or
-# else the version in its FROM line) and that version plus the commit. Only main and manual runs build: this repo is
-# public and the job runs on our self-hosted runners, so pull requests (which
-# could come from forks) never start it.
+# else the version in its FROM line) and that version plus the commit. Only main and manual runs build: the job
+# pushes images, so pull requests (which could come from forks) never start it.
+# It runs on GitHub's runners, which are free for public repos.
 on:
   push:
     branches:
@@ -30,7 +30,7 @@ permissions: {}
 jobs:
   build:
     name: Build
-    runs-on: thetechnetwork-runners
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       packages: write # push to ghcr.io
